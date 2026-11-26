@@ -84,14 +84,45 @@ function links(html) {
 }
 
 // ---------- judul: TMDB (halaman web) + AniList ----------
-function getBaseTitles(tmdbId, mediaType) {
+function titlesFromWikidata(tmdbId, mediaType) {
+  var prop = mediaType === 'movie' ? 'P4947' : 'P4983';
+  var q = 'SELECT ?l ?a WHERE { ?i wdt:' + prop + ' "' + tmdbId + '". ' +
+    'OPTIONAL { ?i rdfs:label ?l FILTER(lang(?l)="en") } ' +
+    'OPTIONAL { ?i skos:altLabel ?a FILTER(lang(?a)="en") } } LIMIT 12';
+  var url = 'https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(q);
+  return withTimeout(fetch(url, { headers: { 'Accept': 'application/sparql-results+json', 'User-Agent': 'CNCVerseBridge/1.0 (nuvio provider)' } }), TIMEOUT)
+    .then(function (res) { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
+    .then(function (j) {
+      var out = [];
+      ((j && j.results && j.results.bindings) || []).forEach(function (b) {
+        if (b.l && b.l.value) out.push(b.l.value);
+        if (b.a && b.a.value) out.push(b.a.value);
+      });
+      return uniq(out).slice(0, 4);
+    });
+}
+
+function titlesFromTmdbWeb(tmdbId, mediaType) {
   var kind = mediaType === 'movie' ? 'movie' : 'tv';
-  return Promise.all(['en-US', 'ja-JP'].map(function (lang) {
-    return getText('https://www.themoviedb.org/' + kind + '/' + tmdbId + '?language=' + lang).then(function (html) {
+  // tanpa header kustom: beberapa kali TMDB menolak User-Agent buatan
+  return withTimeout(fetch('https://www.themoviedb.org/' + kind + '/' + tmdbId + '?language=en-US'), TIMEOUT)
+    .then(function (res) { if (!res.ok) throw new Error('HTTP ' + res.status); return res.text(); })
+    .then(function (html) {
       var og = (html.match(/<meta property="og:title" content="([^"]+)"/i) || [])[1];
-      return og ? stripTags(og).replace(/\s*\(\d{4}\)\s*$/, '') : null;
-    }).catch(function (e) { log('TMDB ' + lang + ': ' + (e && e.message)); return null; });
-  })).then(uniq);
+      return og ? [stripTags(og).replace(/\s*\(\d{4}\)\s*$/, '')] : [];
+    });
+}
+
+function getBaseTitles(tmdbId, mediaType) {
+  return titlesFromWikidata(tmdbId, mediaType).catch(function (e) {
+    log('Wikidata: ' + (e && e.message)); return [];
+  }).then(function (t) {
+    if (t.length) return t;
+    log('Wikidata: tidak ada hasil, coba TMDB web');
+    return titlesFromTmdbWeb(tmdbId, mediaType).catch(function (e) {
+      log('TMDB web: ' + (e && e.message)); return [];
+    });
+  });
 }
 
 function getTitles(tmdbId, mediaType) {
