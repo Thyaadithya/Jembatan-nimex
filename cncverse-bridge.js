@@ -44,12 +44,14 @@ const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim
 const stripTags = s => String(s || '').replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/&#8211;|&#8217;/g, ' ').replace(/\s+/g, ' ').trim();
 
 function similarity(a, b) {
-  const A = new Set(norm(a).split(' '));
+  const A = norm(a).split(' ').filter(Boolean);
   const B = norm(b).split(' ').filter(Boolean);
-  if (!B.length) return 0;
-  let hit = 0;
-  B.forEach(w => { if (A.has(w)) hit++; });
-  return hit / B.length;
+  if (!A.length || !B.length) return 0;
+  const sa = new Set(A), sb = new Set(B);
+  let h1 = 0, h2 = 0;
+  B.forEach(w => { if (sa.has(w)) h1++; });
+  A.forEach(w => { if (sb.has(w)) h2++; });
+  return Math.max(h1 / B.length, h2 / A.length);
 }
 
 function absUrl(base, u) {
@@ -73,7 +75,7 @@ function links(html) {
 }
 
 // ---------- TMDB ----------
-async function getTitles(tmdbId, mediaType) {
+async function getBaseTitles(tmdbId, mediaType) {
   const kind = mediaType === 'movie' ? 'movie' : 'tv';
   if (!TMDB_KEY || TMDB_KEY === 'ISI_TMDB_API_KEY') {
     // Tanpa API key: ambil judul dari halaman web TMDB
@@ -96,9 +98,31 @@ async function getTitles(tmdbId, mediaType) {
   return Array.from(new Set(titles));
 }
 
+
+// Tambah judul romaji/sinonim dari AniList (tanpa API key)
+async function getTitles(tmdbId, mediaType) {
+  const base = await getBaseTitles(tmdbId, mediaType);
+  const out = [];
+  try {
+    const q = 'query($s:String){Media(search:$s,type:ANIME){title{romaji english}synonyms}}';
+    const res = await withTimeout(fetch('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify({ query: q, variables: { s: base[0] } }),
+    }), TIMEOUT);
+    const m = (await res.json()).data.Media;
+    if (m) {
+      if (m.title.romaji) out.push(m.title.romaji);
+      if (m.title.english) out.push(m.title.english);
+      (m.synonyms || []).filter(x => /^[\x00-\x7F]+$/.test(x)).slice(0, 3).forEach(x => out.push(x));
+    }
+  } catch (e) {}
+  return Array.from(new Set(out.concat(base)));
+}
+
 // ---------- per-site flow ----------
 async function findSeries(site, titles, season) {
-  for (const t of titles.slice(0, 3)) {
+  for (const t of titles.slice(0, 5)) {
     const q = season > 1 ? t + ' season ' + season : t;
     let html;
     try { html = await getText(site.base + '/?s=' + encodeURIComponent(q), { Referer: site.base }); } catch (e) { continue; }
@@ -110,7 +134,7 @@ async function findSeries(site, titles, season) {
       const s = similarity(l.text, t) - (season <= 1 && /season\s*[2-9]/i.test(l.text) ? 0.3 : 0);
       if (!best || s > best.s) best = { u, s };
     });
-    if (best && best.s >= 0.6) return best.u;
+    if (best && best.s >= 0.5) return best.u;
   }
   return null;
 }
