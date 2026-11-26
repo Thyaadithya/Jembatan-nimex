@@ -5,6 +5,7 @@
 const TMDB_KEY = 'ISI_TMDB_API_KEY';
 const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
 const TIMEOUT = 15000;
+const DEBUG = true; // ganti false kalau udah jalan
 
 // Domain bisa berubah. Kalau situs mati, ganti base-nya di sini.
 const SITES = [
@@ -22,6 +23,9 @@ const SITES = [
 ];
 
 // ---------- helpers ----------
+let LOG = [];
+const log = m => { LOG.push(String(m).slice(0, 160)); };
+
 function withTimeout(p, ms) {
   return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
 }
@@ -187,31 +191,43 @@ async function resolveEmbed(embed, label, siteName) {
 
 async function runSite(site, titles, mediaType, season, episode) {
   const series = await findSeries(site, titles, season);
-  if (!series) return [];
+  if (!series) { log(site.name + ': judul tidak ketemu di pencarian'); return []; }
   let page = series;
   if (mediaType !== 'movie') {
     page = await findEpisode(site, series, episode || 1);
-    if (!page) return [];
+    if (!page) { log(site.name + ': judul ketemu, episode ' + episode + ' tidak ketemu'); return []; }
   }
   const html = await getText(page, { Referer: site.base });
   const embeds = collectEmbeds(html, site.base).slice(0, 6);
+  if (!embeds.length) { log(site.name + ': halaman episode ketemu, tapi embed/iframe kosong'); return []; }
   const label = titles[0] + (mediaType === 'movie' ? '' : ' E' + episode) + ' (Sub Indo)';
   const lists = await Promise.all(embeds.map(e => resolveEmbed(e, label, site.name).catch(() => [])));
-  return [].concat.apply([], lists);
+  const all = [].concat.apply([], lists);
+  if (!all.length) log(site.name + ': ' + embeds.length + ' embed ketemu, tapi link video gagal diambil');
+  return all;
 }
 
 // ---------- entry point Nuvio ----------
 async function getStreams(tmdbId, mediaType, season, episode) {
+  LOG = [];
+  let streams = [];
   try {
     const titles = await getTitles(tmdbId, mediaType);
-    if (!titles.length) return [];
-    const results = await Promise.all(SITES.map(s =>
-      withTimeout(runSite(s, titles, mediaType, season || 1, episode || 1), 40000).catch(() => [])
-    ));
-    return [].concat.apply([], results);
+    log('Judul dicari: ' + (titles.join(' | ') || '(KOSONG)'));
+    if (titles.length) {
+      const results = await Promise.all(SITES.map(s =>
+        withTimeout(runSite(s, titles, mediaType, season || 1, episode || 1), 40000)
+          .catch(e => { log(s.name + ': error ' + (e && e.message)); return []; })
+      ));
+      streams = [].concat.apply([], results);
+    }
   } catch (e) {
-    return [];
+    log('Error umum: ' + (e && e.message));
   }
+  if (!streams.length && DEBUG) {
+    return LOG.map(l => ({ name: 'CNCVerse DEBUG', title: l, url: 'https://example.com/debug', quality: 'Auto' }));
+  }
+  return streams;
 }
 
 module.exports = { getStreams };
