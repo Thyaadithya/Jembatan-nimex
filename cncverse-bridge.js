@@ -225,9 +225,17 @@ function getStreams(tmdbId, mediaType, season, episode) {
     return [];
   }).then(function (streams) {
     if (!streams.length && DEBUG) {
-      return LOG.map(function (l) {
-        return { name: 'CNCVerse DEBUG', title: l, url: 'https://example.com/debug', quality: 'Auto' };
-      });
+      // Nuvio hanya menampilkan "name", jadi laporan ditaruh di name (maks 4 item)
+      var groups = 4, per = Math.max(1, Math.ceil(LOG.length / groups)), out = [];
+      for (var i = 0; i < LOG.length; i += per) {
+        out.push({
+          name: LOG.slice(i, i + per).join('  \u2022  '),
+          title: LOG.slice(i, i + per).join('  \u2022  '),
+          url: 'https://example.com/debug' + out.length,
+          quality: 'DEBUG'
+        });
+      }
+      return out;
     }
     return streams;
   });
