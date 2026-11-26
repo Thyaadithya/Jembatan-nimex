@@ -1,0 +1,20 @@
+{
+  "name": "CNCVerse Bridge",
+  "version": "1.0.0",
+  "description": "Anime & donghua subtitle Indonesia (scraper JS langsung, tanpa .cs3)",
+  "author": "",
+  "scrapers": [
+    {
+      "id": "cncverse-bridge",
+      "name": "CNCVerse Bridge",
+      "description": "Anime/donghua sub Indo dari berbagai situs",
+      "version": "1.0.0",
+      "author": "",
+      "supportedTypes": ["tv", "movie"],
+      "filename": "cncverse-bridge.js",
+      "enabled": true,
+      "formats": ["mp4", "m3u8"],
+      "contentLanguage": ["id"]
+    }
+  ]
+}
