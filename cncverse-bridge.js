@@ -1,14 +1,12 @@
 // CNCVerse Bridge - Nuvio provider (tanpa APK / tanpa .cs3)
-// Scrape situs anime/donghua sub Indo langsung dari JS.
-// Ganti TMDB_KEY dengan API key TMDB gratis kamu.
+// Ditulis pakai Promise biasa (tanpa async/await) supaya aman di Hermes.
 
-const TMDB_KEY = 'ISI_TMDB_API_KEY';
-const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
-const TIMEOUT = 15000;
-const DEBUG = true; // ganti false kalau udah jalan
+var DEBUG = true; // ganti false kalau sudah jalan
+var TIMEOUT = 15000;
+var UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
 
 // Domain bisa berubah. Kalau situs mati, ganti base-nya di sini.
-const SITES = [
+var SITES = [
   { name: 'Anichin', base: 'https://anichin.club' },
   { name: 'Animexin', base: 'https://animexin.dev' },
   { name: 'Donghub', base: 'https://donghub.vip' },
@@ -16,24 +14,26 @@ const SITES = [
   { name: 'NontonAnimeID', base: 'https://s11.nontonanimeid.boats' },
   { name: 'Anoboy', base: 'https://anoboy.quest' },
   { name: 'Winbu', base: 'https://winbu.org' },
-  { name: 'Dubbindo', base: 'https://www.dubbindo.site' },
-  // Tambah sendiri kalau tau domain aktifnya:
-  // { name: 'Otakudesu', base: 'https://otakudesu.xxx' },
-  // { name: 'Samehadaku', base: 'https://samehadaku.xxx' },
+  { name: 'Dubbindo', base: 'https://www.dubbindo.site' }
 ];
 
 // ---------- helpers ----------
-let LOG = [];
-const log = m => { LOG.push(String(m).slice(0, 160)); };
+var LOG = [];
+function log(m) { LOG.push(String(m).slice(0, 160)); }
 
 function withTimeout(p, ms) {
-  return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+  return new Promise(function (resolve, reject) {
+    var t = setTimeout(function () { reject(new Error('timeout')); }, ms);
+    p.then(function (v) { clearTimeout(t); resolve(v); }, function (e) { clearTimeout(t); reject(e); });
+  });
 }
 
-async function getText(url, headers) {
-  const res = await withTimeout(fetch(url, { headers: Object.assign({ 'User-Agent': UA, 'Accept-Language': 'id,en;q=0.8' }, headers || {}) }), TIMEOUT);
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  return res.text();
+function getText(url, headers) {
+  var h = Object.assign({ 'User-Agent': UA, 'Accept-Language': 'id,en;q=0.8' }, headers || {});
+  return withTimeout(fetch(url, { headers: h }), TIMEOUT).then(function (res) {
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.text();
+  });
 }
 
 function b64decode(s) {
@@ -44,191 +44,194 @@ function b64decode(s) {
   return '';
 }
 
-const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-const stripTags = s => String(s || '').replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/&#8211;|&#8217;/g, ' ').replace(/\s+/g, ' ').trim();
+function norm(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
+function stripTags(s) {
+  return String(s || '').replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&')
+    .replace(/&#x27;|&#39;|&#8217;/g, "'").replace(/&quot;/g, '"').replace(/&#8211;/g, '-')
+    .replace(/\s+/g, ' ').trim();
+}
+function uniq(arr) { var o = []; arr.forEach(function (x) { if (x && o.indexOf(x) === -1) o.push(x); }); return o; }
+function isLatin(s) { return /^[\x00-\x7F]+$/.test(s); }
 
 function similarity(a, b) {
-  const A = norm(a).split(' ').filter(Boolean);
-  const B = norm(b).split(' ').filter(Boolean);
+  var A = norm(a).split(' ').filter(Boolean);
+  var B = norm(b).split(' ').filter(Boolean);
   if (!A.length || !B.length) return 0;
-  const sa = new Set(A), sb = new Set(B);
-  let h1 = 0, h2 = 0;
-  B.forEach(w => { if (sa.has(w)) h1++; });
-  A.forEach(w => { if (sb.has(w)) h2++; });
+  var sa = {}, sb = {}, h1 = 0, h2 = 0;
+  A.forEach(function (w) { sa[w] = 1; });
+  B.forEach(function (w) { sb[w] = 1; });
+  B.forEach(function (w) { if (sa[w]) h1++; });
+  A.forEach(function (w) { if (sb[w]) h2++; });
   return Math.max(h1 / B.length, h2 / A.length);
 }
 
 function absUrl(base, u) {
   if (!u) return null;
-  if (u.startsWith('//')) return 'https:' + u;
-  if (u.startsWith('http')) return u;
-  if (u.startsWith('/')) return base + u;
+  if (u.indexOf('//') === 0) return 'https:' + u;
+  if (u.indexOf('http') === 0) return u;
+  if (u.indexOf('/') === 0) return base + u;
   return null;
 }
 
 function links(html) {
-  const out = [];
-  const re = /<a\b[^>]*?href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-  let m;
+  var out = [], m;
+  var re = /<a\b[^>]*?href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   while ((m = re.exec(html))) {
-    const tag = m[0];
-    const t = (tag.match(/title=["']([^"']+)["']/i) || [])[1];
+    var t = (m[0].match(/title=["']([^"']+)["']/i) || [])[1];
     out.push({ href: m[1], text: stripTags(t || m[2]) });
   }
   return out;
 }
 
-// ---------- TMDB ----------
-async function getBaseTitles(tmdbId, mediaType) {
-  const kind = mediaType === 'movie' ? 'movie' : 'tv';
-  if (!TMDB_KEY || TMDB_KEY === 'ISI_TMDB_API_KEY') {
-    // Tanpa API key: ambil judul dari halaman web TMDB
-    const titles = [];
-    for (const lang of ['en-US', 'ja-JP']) {
-      try {
-        const html = await getText('https://www.themoviedb.org/' + kind + '/' + tmdbId + '?language=' + lang);
-        const og = (html.match(/<meta property="og:title" content="([^"]+)"/i) || [])[1];
-        if (og) titles.push(stripTags(og).replace(/\s*\(\d{4}\)\s*$/, ''));
-      } catch (e) {}
-    }
-    return Array.from(new Set(titles));
-  }
-  const j = JSON.parse(await getText('https://api.themoviedb.org/3/' + kind + '/' + tmdbId + '?api_key=' + TMDB_KEY));
-  const titles = [j.name, j.title, j.original_name, j.original_title].filter(Boolean);
-  try {
-    const alt = JSON.parse(await getText('https://api.themoviedb.org/3/' + kind + '/' + tmdbId + '/alternative_titles?api_key=' + TMDB_KEY));
-    (alt.results || alt.titles || []).slice(0, 6).forEach(x => x.title && titles.push(x.title));
-  } catch (e) {}
-  return Array.from(new Set(titles));
+// ---------- judul: TMDB (halaman web) + AniList ----------
+function getBaseTitles(tmdbId, mediaType) {
+  var kind = mediaType === 'movie' ? 'movie' : 'tv';
+  return Promise.all(['en-US', 'ja-JP'].map(function (lang) {
+    return getText('https://www.themoviedb.org/' + kind + '/' + tmdbId + '?language=' + lang).then(function (html) {
+      var og = (html.match(/<meta property="og:title" content="([^"]+)"/i) || [])[1];
+      return og ? stripTags(og).replace(/\s*\(\d{4}\)\s*$/, '') : null;
+    }).catch(function (e) { log('TMDB ' + lang + ': ' + (e && e.message)); return null; });
+  })).then(uniq);
 }
 
-
-// Tambah judul romaji/sinonim dari AniList (tanpa API key)
-async function getTitles(tmdbId, mediaType) {
-  const base = await getBaseTitles(tmdbId, mediaType);
-  const out = [];
-  try {
-    const q = 'query($s:String){Media(search:$s,type:ANIME){title{romaji english}synonyms}}';
-    const res = await withTimeout(fetch('https://graphql.anilist.co', {
+function getTitles(tmdbId, mediaType) {
+  return getBaseTitles(tmdbId, mediaType).then(function (base) {
+    if (!base.length) return base;
+    var q = 'query($s:String){Media(search:$s,type:ANIME){title{romaji english}synonyms}}';
+    return withTimeout(fetch('https://graphql.anilist.co', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify({ query: q, variables: { s: base[0] } }),
-    }), TIMEOUT);
-    const m = (await res.json()).data.Media;
-    if (m) {
-      if (m.title.romaji) out.push(m.title.romaji);
-      if (m.title.english) out.push(m.title.english);
-      (m.synonyms || []).filter(x => /^[\x00-\x7F]+$/.test(x)).slice(0, 3).forEach(x => out.push(x));
-    }
-  } catch (e) {}
-  return Array.from(new Set(out.concat(base)));
+      body: JSON.stringify({ query: q, variables: { s: base[0] } })
+    }), TIMEOUT).then(function (r) { return r.json(); }).then(function (j) {
+      var m = j && j.data && j.data.Media, out = [];
+      if (m) {
+        if (m.title.romaji) out.push(m.title.romaji);
+        if (m.title.english) out.push(m.title.english);
+        (m.synonyms || []).filter(isLatin).slice(0, 3).forEach(function (x) { out.push(x); });
+      }
+      return uniq(out.concat(base));
+    }).catch(function (e) { log('AniList: ' + (e && e.message)); return base; });
+  });
 }
 
-// ---------- per-site flow ----------
-async function findSeries(site, titles, season) {
-  for (const t of titles.slice(0, 5)) {
-    const q = season > 1 ? t + ' season ' + season : t;
-    let html;
-    try { html = await getText(site.base + '/?s=' + encodeURIComponent(q), { Referer: site.base }); } catch (e) { continue; }
-    let best = null;
-    links(html).forEach(l => {
-      const u = absUrl(site.base, l.href);
-      if (!u || u.indexOf(site.base.replace(/^https?:\/\/(www\.)?/, '')) === -1) return;
-      if (/[?&]s=|\/page\/|\/genre|\/tag|\/category|\/author/i.test(u) || l.text.length < 2) return;
-      const s = similarity(l.text, t) - (season <= 1 && /season\s*[2-9]/i.test(l.text) ? 0.3 : 0);
-      if (!best || s > best.s) best = { u, s };
-    });
-    if (best && best.s >= 0.5) return best.u;
+// ---------- alur per situs ----------
+function findSeries(site, titles, season) {
+  var list = titles.filter(isLatin).slice(0, 5);
+  var host = site.base.replace(/^https?:\/\/(www\.)?/, '');
+  var lastErr = null;
+  function tryAt(i) {
+    if (i >= list.length) { if (lastErr) log(site.name + ': ' + lastErr); return Promise.resolve(null); }
+    var t = list[i];
+    var q = season > 1 ? t + ' season ' + season : t;
+    return getText(site.base + '/?s=' + encodeURIComponent(q), { Referer: site.base }).then(function (html) {
+      var best = null;
+      links(html).forEach(function (l) {
+        var u = absUrl(site.base, l.href);
+        if (!u || u.indexOf(host) === -1) return;
+        if (/[?&]s=|\/page\/|\/genre|\/tag|\/category|\/author/i.test(u) || l.text.length < 2) return;
+        var s = similarity(l.text, t) - (season <= 1 && /season\s*[2-9]/i.test(l.text) ? 0.3 : 0);
+        if (!best || s > best.s) best = { u: u, s: s };
+      });
+      if (best && best.s >= 0.5) return best.u;
+      return tryAt(i + 1);
+    }, function (e) { lastErr = e && e.message; return tryAt(i + 1); });
   }
-  return null;
+  return tryAt(0);
 }
 
-async function findEpisode(site, seriesUrl, episode) {
-  const html = await getText(seriesUrl, { Referer: site.base });
-  const n = String(episode);
-  const re = new RegExp('(?:episode|eps|ep)[-\\s_]*0*' + n + '(?!\\d)', 'i');
-  const hit = links(html).find(l => re.test(l.href) || re.test(l.text));
-  return hit ? absUrl(site.base, hit.href) : null;
+function findEpisode(site, seriesUrl, episode) {
+  return getText(seriesUrl, { Referer: site.base }).then(function (html) {
+    var re = new RegExp('(?:episode|eps|ep)[-\\s_]*0*' + String(episode) + '(?!\\d)', 'i');
+    var hit = links(html).filter(function (l) { return re.test(l.href) || re.test(l.text); })[0];
+    return hit ? absUrl(site.base, hit.href) : null;
+  });
 }
 
 function collectEmbeds(html, base) {
-  const out = [];
-  const add = u => { u = absUrl(base, (u || '').replace(/&amp;/g, '&')); if (u && out.indexOf(u) === -1) out.push(u); };
-  let m;
-  const ifr = /<iframe\b[^>]*?(?:data-lazy-src|data-src|src)=["']([^"']+)["']/gi;
+  var out = [], m;
+  function add(u) {
+    u = absUrl(base, (u || '').replace(/&amp;/g, '&'));
+    if (u && out.indexOf(u) === -1) out.push(u);
+  }
+  var ifr = /<iframe\b[^>]*?(?:data-lazy-src|data-src|src)=["']([^"']+)["']/gi;
   while ((m = ifr.exec(html))) add(m[1]);
-  // pola base64: data-em="..." atau <option value="...">
-  const b64 = /(?:data-em|data-embed|<option[^>]*value)=["']([A-Za-z0-9+/=]{40,})["']/gi;
+  var b64 = /(?:data-em|data-embed|<option[^>]*value)=["']([A-Za-z0-9+\/=]{40,})["']/gi;
   while ((m = b64.exec(html))) {
-    const d = b64decode(m[1]);
-    const s = (d.match(/src=["']([^"']+)["']/i) || [])[1] || (/^https?:/.test(d) ? d : null);
+    var d = b64decode(m[1]);
+    var s = (d.match(/src=["']([^"']+)["']/i) || [])[1] || (/^https?:/.test(d) ? d : null);
     if (s) add(s);
   }
   return out;
 }
 
-async function resolveEmbed(embed, label, siteName) {
+function resolveEmbed(embed, label, siteName) {
+  var name = 'CNCVerse \u2022 ' + siteName;
   if (/\.(m3u8|mp4)(\?|$)/i.test(embed)) {
-    return [{ name: 'CNCVerse \u2022 ' + siteName, title: label, url: embed, quality: 'Auto', headers: { Referer: embed } }];
+    return Promise.resolve([{ name: name, title: label, url: embed, quality: 'Auto', headers: { Referer: embed } }]);
   }
-  let html;
-  try { html = await getText(embed, { Referer: embed }); } catch (e) { return []; }
-  const found = [];
-  const re = /(https?:\\?\/\\?\/[^"'\s<>\\]+(?:\\\/[^"'\s<>\\]+)*\.(?:m3u8|mp4)[^"'\s<>]*)/gi;
-  let m;
-  while ((m = re.exec(html))) {
-    const u = m[1].replace(/\\\//g, '/').replace(/\\u0026/g, '&');
-    if (found.indexOf(u) === -1) found.push(u);
-  }
-  return found.slice(0, 3).map(u => ({
-    name: 'CNCVerse \u2022 ' + siteName,
-    title: label,
-    url: u,
-    quality: /1080/.test(u) ? '1080p' : /720/.test(u) ? '720p' : /480/.test(u) ? '480p' : 'Auto',
-    headers: { Referer: embed },
-  }));
+  return getText(embed, { Referer: embed }).then(function (html) {
+    var found = [], m;
+    var re = /(https?:\\?\/\\?\/[^"'\s<>\\]+(?:\\\/[^"'\s<>\\]+)*\.(?:m3u8|mp4)[^"'\s<>]*)/gi;
+    while ((m = re.exec(html))) {
+      var u = m[1].replace(/\\\//g, '/').replace(/\\u0026/g, '&');
+      if (found.indexOf(u) === -1) found.push(u);
+    }
+    return found.slice(0, 3).map(function (u) {
+      return {
+        name: name, title: label, url: u,
+        quality: /1080/.test(u) ? '1080p' : /720/.test(u) ? '720p' : /480/.test(u) ? '480p' : 'Auto',
+        headers: { Referer: embed }
+      };
+    });
+  }).catch(function () { return []; });
 }
 
-async function runSite(site, titles, mediaType, season, episode) {
-  const series = await findSeries(site, titles, season);
-  if (!series) { log(site.name + ': judul tidak ketemu di pencarian'); return []; }
-  let page = series;
-  if (mediaType !== 'movie') {
-    page = await findEpisode(site, series, episode || 1);
-    if (!page) { log(site.name + ': judul ketemu, episode ' + episode + ' tidak ketemu'); return []; }
-  }
-  const html = await getText(page, { Referer: site.base });
-  const embeds = collectEmbeds(html, site.base).slice(0, 6);
-  if (!embeds.length) { log(site.name + ': halaman episode ketemu, tapi embed/iframe kosong'); return []; }
-  const label = titles[0] + (mediaType === 'movie' ? '' : ' E' + episode) + ' (Sub Indo)';
-  const lists = await Promise.all(embeds.map(e => resolveEmbed(e, label, site.name).catch(() => [])));
-  const all = [].concat.apply([], lists);
-  if (!all.length) log(site.name + ': ' + embeds.length + ' embed ketemu, tapi link video gagal diambil');
-  return all;
+function runSite(site, titles, mediaType, season, episode) {
+  return findSeries(site, titles, season).then(function (series) {
+    if (!series) { log(site.name + ': judul tidak ketemu di pencarian'); return null; }
+    if (mediaType === 'movie') return series;
+    return findEpisode(site, series, episode).then(function (ep) {
+      if (!ep) log(site.name + ': judul ketemu, episode ' + episode + ' tidak ketemu');
+      return ep;
+    });
+  }).then(function (page) {
+    if (!page) return [];
+    return getText(page, { Referer: site.base }).then(function (html) {
+      var embeds = collectEmbeds(html, site.base).slice(0, 6);
+      if (!embeds.length) { log(site.name + ': halaman episode ketemu, embed/iframe kosong'); return []; }
+      var label = titles[0] + (mediaType === 'movie' ? '' : ' E' + episode) + ' (Sub Indo)';
+      return Promise.all(embeds.map(function (e) { return resolveEmbed(e, label, site.name); })).then(function (lists) {
+        var all = [].concat.apply([], lists);
+        if (!all.length) log(site.name + ': ' + embeds.length + ' embed ketemu, link video gagal diambil');
+        return all;
+      });
+    });
+  });
 }
 
 // ---------- entry point Nuvio ----------
-async function getStreams(tmdbId, mediaType, season, episode) {
+function getStreams(tmdbId, mediaType, season, episode) {
   LOG = [];
-  let streams = [];
-  try {
-    const titles = await getTitles(tmdbId, mediaType);
+  log('Provider jalan. id=' + tmdbId + ' ' + mediaType + ' S' + season + 'E' + episode);
+  return getTitles(tmdbId, mediaType).then(function (titles) {
     log('Judul dicari: ' + (titles.join(' | ') || '(KOSONG)'));
-    if (titles.length) {
-      const results = await Promise.all(SITES.map(s =>
-        withTimeout(runSite(s, titles, mediaType, season || 1, episode || 1), 40000)
-          .catch(e => { log(s.name + ': error ' + (e && e.message)); return []; })
-      ));
-      streams = [].concat.apply([], results);
-    }
-  } catch (e) {
+    if (!titles.length) return [];
+    return Promise.all(SITES.map(function (s) {
+      return withTimeout(runSite(s, titles, mediaType, season || 1, episode || 1), 40000)
+        .catch(function (e) { log(s.name + ': error ' + (e && e.message)); return []; });
+    })).then(function (lists) { return [].concat.apply([], lists); });
+  }).catch(function (e) {
     log('Error umum: ' + (e && e.message));
-  }
-  if (!streams.length && DEBUG) {
-    return LOG.map(l => ({ name: 'CNCVerse DEBUG', title: l, url: 'https://example.com/debug', quality: 'Auto' }));
-  }
-  return streams;
+    return [];
+  }).then(function (streams) {
+    if (!streams.length && DEBUG) {
+      return LOG.map(function (l) {
+        return { name: 'CNCVerse DEBUG', title: l, url: 'https://example.com/debug', quality: 'Auto' };
+      });
+    }
+    return streams;
+  });
 }
 
-module.exports = { getStreams };
+module.exports = { getStreams: getStreams };
 if (typeof global !== 'undefined') global.getStreams = getStreams;
